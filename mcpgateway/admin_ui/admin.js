@@ -433,10 +433,11 @@ Admin.resetImportSelection = resetImportSelection;
 Admin.handleSelectiveImport = handleSelectiveImport;
 
 // Servers
-import { viewServer, editServer } from "./servers.js";
+import { viewServer, editServer, viewServerABVariants } from "./servers.js";
 
 Admin.viewServer = viewServer;
 Admin.editServer = editServer;
+Admin.viewServerABVariants = viewServerABVariants;
 
 // Tabs
 import { showTab } from "./tabs.js";

@@ -159,6 +159,10 @@ from mcpgateway.schemas import (
     ServerCreate,
     ServerRead,
     ServerUpdate,
+    ServerVariantCreate,
+    ServerVariantRead,
+    ServerVariantUpdate,
+    VariantMetricsSummary,
     TaggedEntity,
     TagInfo,
     ToolCreate,
@@ -167,6 +171,7 @@ from mcpgateway.schemas import (
 )
 from mcpgateway.services.a2a_server_service import A2AServerService
 from mcpgateway.services.a2a_service import A2AAgentError, A2AAgentNameConflictError, A2AAgentNotFoundError, A2AAgentService
+from mcpgateway.services.ab_testing_service import ABTestingService, get_ab_testing_service, VariantNameConflictError, VariantNotFoundError
 from mcpgateway.services.cancellation_service import cancellation_service
 from mcpgateway.services.completion_service import CompletionError, CompletionService
 from mcpgateway.services.content_security import ContentPatternError, ContentSizeError, ContentTypeError, TemplateValidationError
@@ -4317,6 +4322,233 @@ async def delete_server(
         raise HTTPException(status_code=404, detail=str(e))
     except ServerError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# A/B Testing: Server Variant Endpoints
+# ---------------------------------------------------------------------------
+_ab_service = None
+
+
+def _get_ab_service() -> ABTestingService:
+    """Lazy singleton getter for ABTestingService.
+
+    Returns:
+        Module-level ABTestingService instance.
+    """
+    return get_ab_testing_service()
+
+
+@server_router.get("/{server_id}/variants", response_model=List[ServerVariantRead], tags=["Servers"])
+@require_permission("servers.read")
+async def list_server_variants(
+    server_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> List[ServerVariantRead]:
+    """List all A/B testing variants configured on a virtual server.
+
+    Args:
+        server_id: Virtual server UUID.
+        request: Incoming request for scope access checks.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        List of :class:`~mcpgateway.schemas.ServerVariantRead` objects.
+
+    Raises:
+        HTTPException: 404 if the server is not found.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        # Confirm the server is visible to the caller before exposing variant config
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        return _get_ab_service().list_variants(db, server_id)
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@server_router.post("/{server_id}/variants", response_model=ServerVariantRead, status_code=201, tags=["Servers"])
+@require_permission("servers.update")
+async def create_server_variant(
+    server_id: str,
+    variant: ServerVariantCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> ServerVariantRead:
+    """Create a new A/B testing variant on a virtual server.
+
+    Args:
+        server_id: Virtual server UUID.
+        variant: Creation payload.
+        request: Incoming request.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        Created :class:`~mcpgateway.schemas.ServerVariantRead`.
+
+    Raises:
+        HTTPException: 404 if server not found, 409 if name conflict.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        result = _get_ab_service().create_variant(db, server_id, variant)
+        db.commit()
+        return result
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except VariantNameConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@server_router.get("/{server_id}/variants/{variant_id}", response_model=ServerVariantRead, tags=["Servers"])
+@require_permission("servers.read")
+async def get_server_variant(
+    server_id: str,
+    variant_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> ServerVariantRead:
+    """Retrieve a single A/B testing variant by ID.
+
+    Args:
+        server_id: Virtual server UUID.
+        variant_id: Variant UUID.
+        request: Incoming request.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        :class:`~mcpgateway.schemas.ServerVariantRead`.
+
+    Raises:
+        HTTPException: 404 if server or variant not found.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        return _get_ab_service().get_variant(db, server_id, variant_id)
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except VariantNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@server_router.put("/{server_id}/variants/{variant_id}", response_model=ServerVariantRead, tags=["Servers"])
+@require_permission("servers.update")
+async def update_server_variant(
+    server_id: str,
+    variant_id: str,
+    variant: ServerVariantUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> ServerVariantRead:
+    """Update an existing A/B testing variant.
+
+    Args:
+        server_id: Virtual server UUID.
+        variant_id: Variant UUID.
+        variant: Update payload (only present fields are applied).
+        request: Incoming request.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        Updated :class:`~mcpgateway.schemas.ServerVariantRead`.
+
+    Raises:
+        HTTPException: 404 if not found, 409 on name conflict.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        result = _get_ab_service().update_variant(db, server_id, variant_id, variant)
+        db.commit()
+        return result
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except VariantNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except VariantNameConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@server_router.delete("/{server_id}/variants/{variant_id}", response_model=Dict[str, str], tags=["Servers"])
+@require_permission("servers.update")
+async def delete_server_variant(
+    server_id: str,
+    variant_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> Dict[str, str]:
+    """Delete an A/B testing variant.
+
+    Args:
+        server_id: Virtual server UUID.
+        variant_id: Variant UUID.
+        request: Incoming request.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        Success message dict.
+
+    Raises:
+        HTTPException: 404 if not found.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        _get_ab_service().delete_variant(db, server_id, variant_id)
+        db.commit()
+        return {"status": "success", "message": f"Variant {variant_id} deleted successfully"}
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except VariantNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@server_router.get("/{server_id}/variant-metrics", response_model=List[VariantMetricsSummary], tags=["Servers"])
+@require_permission("servers.read")
+async def get_server_variant_metrics(
+    server_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> List[VariantMetricsSummary]:
+    """Return per-variant aggregated metrics for a virtual server.
+
+    Provides request counts, success rates, and response-time statistics
+    grouped by variant so operators can compare A/B experiment performance.
+    Rows with ``variant_id=null`` represent baseline traffic recorded before
+    any experiment was configured on this server.
+
+    Args:
+        server_id: Virtual server UUID.
+        request: Incoming request.
+        db: Database session.
+        user: Authenticated user.
+
+    Returns:
+        List of :class:`~mcpgateway.schemas.VariantMetricsSummary` objects.
+
+    Raises:
+        HTTPException: 404 if server not found.
+    """
+    try:
+        auth_user_email, auth_token_teams = get_scoped_resource_access_context(request, user)
+        await server_service.get_server(db, server_id, user_email=auth_user_email, token_teams=auth_token_teams)
+        return _get_ab_service().get_variant_metrics(db, server_id)
+    except ServerNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @server_router.get("/{server_id}/sse")

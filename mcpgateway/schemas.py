@@ -4611,6 +4611,201 @@ class ServerRead(BaseModelWithConfigDict):
         return ServerRead.model_validate(masked_data)
 
 
+# ---------------------------------------------------------------------------
+# A/B Testing: Server Variant Schemas and Metrics
+# ---------------------------------------------------------------------------
+
+
+class VariantMetricsSummary(BaseModelWithConfigDict):
+    """Aggregated metrics for a single A/B testing variant.
+
+    Attributes:
+        variant_id: UUID of the variant (or ``None`` for unattributed baseline traffic).
+        variant_name: Human-readable variant name, or ``"(baseline)"`` for unattributed.
+        total_executions: Total requests attributed to this variant.
+        successful_executions: Count of successful requests.
+        failed_executions: Count of failed requests.
+        failure_rate: Failed / total (0.0 when total is 0).
+        avg_response_time: Average response time in seconds, or None if no data.
+        min_response_time: Minimum response time in seconds, or None if no data.
+        max_response_time: Maximum response time in seconds, or None if no data.
+        last_execution_time: Timestamp of the most recent attributed request.
+    """
+
+    variant_id: Optional[str] = Field(None, description="Variant UUID (None = unattributed baseline traffic)")
+    variant_name: Optional[str] = Field(None, description="Variant name")
+    total_executions: int = Field(0, description="Total requests attributed to this variant")
+    successful_executions: int = Field(0, description="Successful requests")
+    failed_executions: int = Field(0, description="Failed requests")
+    failure_rate: float = Field(0.0, description="Failure rate (failed / total)")
+    avg_response_time: Optional[float] = Field(None, description="Average response time in seconds")
+    min_response_time: Optional[float] = Field(None, description="Minimum response time in seconds")
+    max_response_time: Optional[float] = Field(None, description="Maximum response time in seconds")
+    last_execution_time: Optional[datetime] = Field(None, description="Most recent attributed request timestamp")
+
+
+class ServerVariantCreate(BaseModel):
+    """Schema for creating a new server catalog variant.
+
+    Attributes:
+        name: Human-readable name for the variant (e.g. "control", "treatment").
+        description: Optional description of what differentiates this variant.
+        weight: Relative routing weight (1–100). Selection is proportional across all
+            enabled variants on the server; weights do not need to sum to 100.
+        enabled: Whether this variant participates in routing. Defaults to True.
+        associated_tools: Optional list of tool UUIDs to associate with this variant.
+        associated_resources: Optional list of resource UUIDs to associate with this variant.
+        associated_prompts: Optional list of prompt UUIDs to associate with this variant.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(..., min_length=1, max_length=255, description="Variant name (e.g. 'control', 'treatment')")
+    description: Optional[str] = Field(None, description="Optional variant description")
+    weight: int = Field(50, ge=1, le=100, description="Relative routing weight 1–100")
+    enabled: bool = Field(True, description="Whether this variant participates in routing")
+    associated_tools: Optional[List[str]] = Field(None, description="Tool UUIDs to expose for this variant")
+    associated_resources: Optional[List[str]] = Field(None, description="Resource UUIDs to expose for this variant")
+    associated_prompts: Optional[List[str]] = Field(None, description="Prompt UUIDs to expose for this variant")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        """Validate variant name.
+
+        Args:
+            v: Value to validate.
+
+        Returns:
+            Validated name.
+        """
+        return SecurityValidator.validate_name(v, "Variant name")
+
+    @field_validator("associated_tools", "associated_resources", "associated_prompts", mode="before")
+    @classmethod
+    def split_comma_separated(cls, v: Any, info: ValidationInfo) -> Any:
+        """Split comma-separated IDs and validate UUID format.
+
+        Args:
+            v: Input string or list of IDs.
+            info: Pydantic validation info.
+
+        Returns:
+            List of validated UUID strings or original value.
+        """
+        return _validate_association_ids(v, info.field_name)
+
+
+class ServerVariantUpdate(BaseModel):
+    """Schema for updating an existing server variant.
+
+    All fields optional to allow partial updates.
+    """
+
+    name: Optional[str] = Field(None, min_length=1, max_length=255, description="Variant name")
+    description: Optional[str] = Field(None, description="Optional variant description")
+    weight: Optional[int] = Field(None, ge=1, le=100, description="Relative routing weight 1–100")
+    enabled: Optional[bool] = Field(None, description="Whether this variant participates in routing")
+    associated_tools: Optional[List[str]] = Field(None, description="Tool UUIDs (replaces existing list)")
+    associated_resources: Optional[List[str]] = Field(None, description="Resource UUIDs (replaces existing list)")
+    associated_prompts: Optional[List[str]] = Field(None, description="Prompt UUIDs (replaces existing list)")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        """Validate variant name.
+
+        Args:
+            v: Value to validate.
+
+        Returns:
+            Validated name or None.
+        """
+        if v is None:
+            return v
+        return SecurityValidator.validate_name(v, "Variant name")
+
+    @field_validator("associated_tools", "associated_resources", "associated_prompts", mode="before")
+    @classmethod
+    def split_comma_separated(cls, v: Any, info: ValidationInfo) -> Any:
+        """Split comma-separated IDs and validate UUID format.
+
+        Args:
+            v: Input string or list of IDs.
+            info: Pydantic validation info.
+
+        Returns:
+            List of validated UUID strings or original value.
+        """
+        return _validate_association_ids(v, info.field_name)
+
+
+class ServerVariantRead(BaseModelWithConfigDict):
+    """Schema for reading server variant information.
+
+    Attributes:
+        id: Variant UUID.
+        server_id: Owning server UUID.
+        name: Variant name.
+        description: Optional variant description.
+        weight: Relative routing weight.
+        enabled: Whether the variant is active.
+        created_at: Creation timestamp.
+        updated_at: Last-modified timestamp.
+        associated_tools: List of tool UUIDs in this variant.
+        associated_tool_names: List of tool names in this variant.
+        associated_resources: List of resource UUIDs in this variant.
+        associated_resource_names: List of resource names in this variant.
+        associated_prompts: List of prompt UUIDs in this variant.
+        associated_prompt_names: List of prompt names in this variant.
+    """
+
+    id: str
+    server_id: str
+    name: str
+    description: Optional[str] = None
+    weight: int
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+    associated_tools: List[str] = []
+    associated_tool_names: List[str] = []
+    associated_resources: List[str] = []
+    associated_resource_names: List[str] = []
+    associated_prompts: List[str] = []
+    associated_prompt_names: List[str] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_associated_ids(cls, values: Any) -> Any:
+        """Convert associated ORM objects to their IDs and names.
+
+        Args:
+            values: Raw input values.
+
+        Returns:
+            Updated values with IDs and names extracted from ORM objects.
+        """
+        if isinstance(values, dict):
+            data = dict(values)
+        else:
+            try:
+                data = dict(vars(values))
+            except Exception:
+                return values
+
+        if data.get("tools"):
+            data["associated_tools"] = [getattr(t, "id", t) for t in data["tools"]]
+            data["associated_tool_names"] = [getattr(t, "name", "") for t in data["tools"]]
+        if data.get("resources"):
+            data["associated_resources"] = [getattr(r, "id", r) for r in data["resources"]]
+            data["associated_resource_names"] = [getattr(r, "name", "") for r in data["resources"]]
+        if data.get("prompts"):
+            data["associated_prompts"] = [getattr(p, "id", p) for p in data["prompts"]]
+            data["associated_prompt_names"] = [getattr(p, "name", "") for p in data["prompts"]]
+        return data
+
+
 class GatewayTestRequest(BaseModelWithConfigDict):
     """Schema for testing gateway connectivity.
 

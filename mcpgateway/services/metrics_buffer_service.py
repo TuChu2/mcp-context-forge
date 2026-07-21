@@ -68,6 +68,7 @@ class BufferedServerMetric:
     response_time: float
     is_success: bool
     error_message: Optional[str] = None
+    variant_id: Optional[str] = None
 
 
 @dataclass
@@ -362,6 +363,7 @@ class MetricsBufferService:
         start_time: float,
         success: bool,
         error_message: Optional[str] = None,
+        variant_id: Optional[str] = None,
     ) -> None:
         """Buffer a server metric for later flush.
 
@@ -370,11 +372,12 @@ class MetricsBufferService:
             start_time: Monotonic start time for response_time calculation.
             success: Whether the operation succeeded.
             error_message: Optional error message if failed.
+            variant_id: Optional A/B testing variant UUID for experiment attribution.
         """
         if not self.recording_enabled:
             return  # Execution metrics recording disabled
         if not self.enabled:
-            self._write_server_metric_immediately(server_id, start_time, success, error_message)
+            self._write_server_metric_immediately(server_id, start_time, success, error_message, variant_id=variant_id)
             return
 
         metric = BufferedServerMetric(
@@ -383,6 +386,7 @@ class MetricsBufferService:
             response_time=time.monotonic() - start_time,
             is_success=success,
             error_message=error_message,
+            variant_id=variant_id,
         )
 
         self._ensure_flush_task_started()
@@ -396,6 +400,7 @@ class MetricsBufferService:
         response_time: float,
         success: bool,
         error_message: Optional[str] = None,
+        variant_id: Optional[str] = None,
     ) -> None:
         """Buffer a server metric with pre-calculated response time.
 
@@ -404,11 +409,12 @@ class MetricsBufferService:
             response_time: Pre-calculated response time in seconds.
             success: Whether the operation succeeded.
             error_message: Optional error message if failed.
+            variant_id: Optional A/B testing variant UUID for experiment attribution.
         """
         if not self.recording_enabled:
             return  # Execution metrics recording disabled
         if not self.enabled:
-            self._write_server_metric_with_duration_immediately(server_id, response_time, success, error_message)
+            self._write_server_metric_with_duration_immediately(server_id, response_time, success, error_message, variant_id=variant_id)
             return
 
         metric = BufferedServerMetric(
@@ -417,6 +423,7 @@ class MetricsBufferService:
             response_time=response_time,
             is_success=success,
             error_message=error_message,
+            variant_id=variant_id,
         )
 
         self._ensure_flush_task_started()
@@ -693,6 +700,7 @@ class MetricsBufferService:
                                 "response_time": m.response_time,
                                 "is_success": m.is_success,
                                 "error_message": m.error_message,
+                                "variant_id": m.variant_id,
                             }
                             for m in server_metrics
                         ],
@@ -818,6 +826,7 @@ class MetricsBufferService:
         start_time: float,
         success: bool,
         error_message: Optional[str],
+        variant_id: Optional[str] = None,
     ) -> None:
         """Write a single server metric immediately.
 
@@ -826,6 +835,7 @@ class MetricsBufferService:
             start_time: Monotonic start time for response_time calculation.
             success: Whether the operation succeeded.
             error_message: Optional error message if failed.
+            variant_id: Optional A/B testing variant UUID.
         """
         try:
             with fresh_db_session() as db:
@@ -835,6 +845,7 @@ class MetricsBufferService:
                     response_time=time.monotonic() - start_time,
                     is_success=success,
                     error_message=error_message,
+                    variant_id=variant_id,
                 )
                 db.add(metric)
         except Exception as e:
@@ -846,6 +857,7 @@ class MetricsBufferService:
         response_time: float,
         success: bool,
         error_message: Optional[str],
+        variant_id: Optional[str] = None,
     ) -> None:
         """Write a single server metric with pre-calculated duration immediately.
 
@@ -854,6 +866,7 @@ class MetricsBufferService:
             response_time: Pre-calculated response time in seconds.
             success: Whether the operation succeeded.
             error_message: Optional error message if failed.
+            variant_id: Optional A/B testing variant UUID.
         """
         try:
             with fresh_db_session() as db:
@@ -863,6 +876,7 @@ class MetricsBufferService:
                     response_time=response_time,
                     is_success=success,
                     error_message=error_message,
+                    variant_id=variant_id,
                 )
                 db.add(metric)
         except Exception as e:

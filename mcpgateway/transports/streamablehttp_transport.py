@@ -38,6 +38,7 @@ import contextvars
 from dataclasses import dataclass
 from enum import Enum
 import re
+import time
 from typing import Any, assert_never, AsyncGenerator, ContextManager, Dict, List, Optional, Pattern, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
@@ -82,6 +83,7 @@ from mcpgateway.services.metrics import (
     transport_get_events_delivered_counter,
     transport_get_rejected_counter,
 )
+from mcpgateway.services.ab_testing_service import get_ab_testing_service, select_variant
 from mcpgateway.services.oauth_manager import OAuthEnforcementUnavailableError, OAuthRequiredError
 from mcpgateway.services.permission_service import PermissionService
 from mcpgateway.services.prompt_service import PromptService
@@ -1815,7 +1817,16 @@ async def call_tool(
 
     try:
         async with get_db() as db:
-            # Use tool service for all tool invocations (handles direct_proxy internally)
+            variant_id: Optional[str] = None
+            if server_id:
+                try:
+                    active_variants = get_ab_testing_service().get_active_variants(db, server_id)
+                    chosen = select_variant(active_variants) if active_variants else None
+                    variant_id = getattr(chosen, "id", None)
+                except Exception:
+                    pass  # variant selection failure must never block tool execution
+
+            call_start = time.monotonic()
             result = await tool_service.invoke_tool(
                 db=db,
                 name=name,
@@ -1827,6 +1838,21 @@ async def call_tool(
                 server_id=server_id,
                 meta_data=meta_data,
             )
+
+            if server_id:
+                try:
+                    from mcpgateway.services.metrics_buffer_service import get_metrics_buffer_service  # pylint: disable=import-outside-toplevel
+
+                    is_error = _truthy_is_error(result) if result else True
+                    get_metrics_buffer_service().record_server_metric(
+                        server_id=server_id,
+                        start_time=call_start,
+                        success=not is_error,
+                        variant_id=variant_id,
+                    )
+                except Exception:
+                    pass  # metric recording failure must never block the response
+
             if not result or not result.content:
                 logger.warning("No content returned by tool: %s", name)
                 return []
@@ -2256,6 +2282,16 @@ async def list_tools() -> List[types.Tool]:
                     logger.warning("Server %s not found in database", server_id)
                     return []
 
+                active_variants = get_ab_testing_service().get_active_variants(db, server_id)
+                chosen_variant = select_variant(active_variants) if active_variants else None
+                variant_tool_ids: Optional[set] = {t.id for t in chosen_variant.tools} if chosen_variant else None
+                logger.debug(
+                    "Variant selected for server %s: variant=%s tools=%s",
+                    server_id,
+                    getattr(chosen_variant, "id", None),
+                    len(variant_tool_ids) if variant_tool_ids is not None else "all",
+                )
+
                 # Default cache mode: use database
                 tools = await tool_service.list_server_tools(db, server_id, user_email=user_email, token_teams=token_teams, _request_headers=request_headers)
                 return [
@@ -2268,6 +2304,7 @@ async def list_tools() -> List[types.Tool]:
                         annotations=tool.annotations,
                     )
                     for tool in tools
+                    if variant_tool_ids is None or tool.id in variant_tool_ids
                 ]
         except Exception as e:
             logger.error("Error listing tools:%s", e)
@@ -2337,8 +2374,12 @@ async def list_prompts() -> List[types.Prompt]:
     if server_id:
         try:
             async with get_db() as db:
+                active_variants = get_ab_testing_service().get_active_variants(db, server_id)
+                chosen_variant = select_variant(active_variants) if active_variants else None
+                variant_prompt_ids: Optional[set] = {p.id for p in chosen_variant.prompts} if chosen_variant else None
+
                 prompts = await prompt_service.list_server_prompts(db, server_id, user_email=user_email, token_teams=token_teams)
-                return [_to_mcp_prompt(prompt) for prompt in prompts]
+                return [_to_mcp_prompt(prompt) for prompt in prompts if variant_prompt_ids is None or prompt.id in variant_prompt_ids]
         except Exception as e:
             logger.exception("Error listing Prompts:%s", e)
             return []
@@ -2514,11 +2555,16 @@ async def list_resources() -> List[types.Resource]:
                     else:
                         logger.warning("Gateway %s specified in %s header not found", gateway_id, GATEWAY_ID_HEADER)
 
+                active_variants = get_ab_testing_service().get_active_variants(db, server_id)
+                chosen_variant = select_variant(active_variants) if active_variants else None
+                variant_resource_ids: Optional[set] = {r.id for r in chosen_variant.resources} if chosen_variant else None
+
                 # Default cache mode: use database
                 resources = await resource_service.list_server_resources(db, server_id, user_email=user_email, token_teams=token_teams)
                 return [
                     types.Resource(uri=resource.uri, name=resource.name, title=_safe_str_attr(resource, "title"), description=resource.description, mimeType=resource.mime_type)
                     for resource in resources
+                    if variant_resource_ids is None or resource.id in variant_resource_ids
                 ]
         except Exception as e:
             logger.exception("Error listing Resources:%s", e)

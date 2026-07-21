@@ -2584,6 +2584,7 @@ class ServerMetric(Base):
     response_time: Mapped[float] = mapped_column(Float, nullable=False)
     is_success: Mapped[bool] = mapped_column(Boolean, nullable=False)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    variant_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("server_variants.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationship back to the Server model.
     server: Mapped["Server"] = relationship("Server", back_populates="metrics")
@@ -4373,6 +4374,7 @@ class Server(Base):
     resources: Mapped[List["Resource"]] = relationship("Resource", secondary=server_resource_association, back_populates="servers")
     prompts: Mapped[List["Prompt"]] = relationship("Prompt", secondary=server_prompt_association, back_populates="servers")
     a2a_agents: Mapped[List["A2AAgent"]] = relationship("A2AAgent", secondary=server_a2a_association, back_populates="servers")
+    variants: Mapped[List["ServerVariant"]] = relationship("ServerVariant", back_populates="server", cascade="all, delete-orphan")
 
     # API token relationships
     scoped_tokens: Mapped[List["EmailApiToken"]] = relationship("EmailApiToken", back_populates="server")
@@ -4614,6 +4616,77 @@ class Server(Base):
     __table_args__ = (
         UniqueConstraint("team_id", "owner_email", "name", name="uq_team_owner_name_server"),
         Index("idx_servers_created_at_id", "created_at", "id"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Server Variant Models (A/B Testing)
+# ---------------------------------------------------------------------------
+
+variant_tool_association = Table(
+    "variant_tool_association",
+    Base.metadata,
+    Column("variant_id", String(36), ForeignKey("server_variants.id", ondelete="CASCADE"), primary_key=True),
+    Column("tool_id", String(36), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True),
+)
+
+variant_resource_association = Table(
+    "variant_resource_association",
+    Base.metadata,
+    Column("variant_id", String(36), ForeignKey("server_variants.id", ondelete="CASCADE"), primary_key=True),
+    Column("resource_id", String(36), ForeignKey("resources.id", ondelete="CASCADE"), primary_key=True),
+)
+
+variant_prompt_association = Table(
+    "variant_prompt_association",
+    Base.metadata,
+    Column("variant_id", String(36), ForeignKey("server_variants.id", ondelete="CASCADE"), primary_key=True),
+    Column("prompt_id", String(36), ForeignKey("prompts.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class ServerVariant(Base):
+    """ORM model for a virtual-server catalog variant used in A/B testing.
+
+    A variant represents an alternative set of tools, resources, and prompts that will
+    be exposed to callers who land on this variant during percentage-based routing.
+    Multiple enabled variants on a single server constitute an active experiment.
+
+    Attributes:
+        id (str): UUID primary key.
+        server_id (str): Foreign key to the owning virtual server.
+        name (str): Human-readable variant name (e.g. "control", "treatment").
+        description (Optional[str]): Optional variant description.
+        weight (int): Relative routing weight (1–100). Weights across all *enabled* variants
+            on a server need not sum to 100; selection is proportional.
+        enabled (bool): Whether this variant participates in routing.
+        created_at (datetime): Creation timestamp.
+        updated_at (datetime): Last-modified timestamp.
+        tools (List[Tool]): Many-to-many: tools exposed by this variant.
+        resources (List[Resource]): Many-to-many: resources exposed by this variant.
+        prompts (List[Prompt]): Many-to-many: prompts exposed by this variant.
+    """
+
+    __tablename__ = "server_variants"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    server_id: Mapped[str] = mapped_column(String(36), ForeignKey("servers.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    weight: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    server: Mapped["Server"] = relationship("Server", back_populates="variants")
+
+    tools: Mapped[List["Tool"]] = relationship("Tool", secondary=variant_tool_association)
+    resources: Mapped[List["Resource"]] = relationship("Resource", secondary=variant_resource_association)
+    prompts: Mapped[List["Prompt"]] = relationship("Prompt", secondary=variant_prompt_association)
+
+    __table_args__ = (
+        UniqueConstraint("server_id", "name", name="uq_server_variant_name"),
+        CheckConstraint("weight >= 1 AND weight <= 100", name="ck_variant_weight_range"),
     )
 
 

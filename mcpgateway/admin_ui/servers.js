@@ -644,8 +644,28 @@ export const viewServer = async function (serverId) {
       metadataDiv.appendChild(metadataGrid);
       container.appendChild(metadataDiv);
 
+      // A/B Testing section — fetched asynchronously after the modal opens
+      const abDiv = document.createElement("div");
+      abDiv.className = "mt-6 border-t pt-4";
+      abDiv.id = `ab-section-${serverId}`;
+
+      const abTitle = document.createElement("strong");
+      abTitle.textContent = "A/B Testing Variants:";
+      abTitle.className = "block text-gray-900 dark:text-gray-100 mb-3";
+      abDiv.appendChild(abTitle);
+
+      const abLoading = document.createElement("p");
+      abLoading.className = "text-sm text-gray-500 dark:text-gray-400";
+      abLoading.textContent = "Loading variants…";
+      abDiv.appendChild(abLoading);
+
+      container.appendChild(abDiv);
+
       serverDetailsDiv.innerHTML = "";
       serverDetailsDiv.appendChild(container);
+
+      // Fetch variants + metrics in the background once the DOM is ready
+      _loadABSection(serverId, abDiv);
     }
 
     openModal("server-modal");
@@ -656,6 +676,363 @@ export const viewServer = async function (serverId) {
     showErrorMessage(errorMessage);
   }
 };
+
+/**
+ * Internal helper: fetch variants + metrics for a server and render them
+ * into the A/B section div that was already appended to the view modal.
+ *
+ * @param {string} serverId
+ * @param {HTMLElement} abDiv  - container div to replace with rendered content
+ */
+async function _loadABSection(serverId, abDiv) {
+  try {
+    const [variantsResp, metricsResp] = await Promise.all([
+      fetchWithTimeout(`${window.ROOT_PATH}/servers/${serverId}/variants`),
+      fetchWithTimeout(`${window.ROOT_PATH}/servers/${serverId}/variant-metrics`),
+    ]);
+
+    const variants = variantsResp.ok ? await variantsResp.json() : [];
+    const metrics  = metricsResp.ok  ? await metricsResp.json()  : [];
+
+    // Build a metrics map keyed by variant_id (null → baseline)
+    const metricsMap = {};
+    metrics.forEach((m) => { metricsMap[m.variant_id ?? "__baseline__"] = m; });
+
+    // Clear loading text
+    abDiv.innerHTML = "";
+
+    const abTitle = document.createElement("strong");
+    abTitle.textContent = "A/B Testing Variants:";
+    abTitle.className = "block text-gray-900 dark:text-gray-100 mb-3";
+    abDiv.appendChild(abTitle);
+
+    if (variants.length === 0) {
+      const none = document.createElement("p");
+      none.className = "text-sm text-gray-500 dark:text-gray-400";
+      none.textContent = "No variants configured. Use the A/B Variants action to add one.";
+      abDiv.appendChild(none);
+      return;
+    }
+
+    // Summary bar: weight distribution pill chart
+    const enabledVariants = variants.filter((v) => v.enabled);
+    if (enabledVariants.length > 0) {
+      const totalWeight = enabledVariants.reduce((s, v) => s + v.weight, 0);
+      const barWrap = document.createElement("div");
+      barWrap.className = "flex rounded overflow-hidden h-3 mb-4 w-full";
+      barWrap.title = "Routing weight distribution (enabled variants only)";
+      const palette = [
+        "bg-indigo-500", "bg-pink-500", "bg-amber-500",
+        "bg-teal-500",   "bg-rose-500", "bg-cyan-500",
+      ];
+      enabledVariants.forEach((v, i) => {
+        const seg = document.createElement("div");
+        const pct = totalWeight > 0 ? ((v.weight / totalWeight) * 100).toFixed(1) : 0;
+        seg.className = `${palette[i % palette.length]} transition-all`;
+        seg.style.width = `${pct}%`;
+        seg.title = `${v.name}: ${pct}%`;
+        barWrap.appendChild(seg);
+      });
+      abDiv.appendChild(barWrap);
+    }
+
+    // Variant cards
+    const grid = document.createElement("div");
+    grid.className = "space-y-3";
+    variants.forEach((v) => {
+      const card = document.createElement("div");
+      card.className = `rounded-lg border p-3 text-sm ${
+        v.enabled
+          ? "border-indigo-200 bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-950"
+          : "border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-800 opacity-60"
+      }`;
+
+      // Row 1: name + status badge + weight
+      const header = document.createElement("div");
+      header.className = "flex items-center justify-between";
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "font-medium text-gray-900 dark:text-gray-100";
+      nameSpan.textContent = v.name;
+      header.appendChild(nameSpan);
+
+      const badges = document.createElement("div");
+      badges.className = "flex items-center gap-2";
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = v.enabled
+        ? "px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+        : "px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-400";
+      statusBadge.textContent = v.enabled ? "Enabled" : "Disabled";
+      badges.appendChild(statusBadge);
+
+      const weightBadge = document.createElement("span");
+      weightBadge.className = "px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200";
+      weightBadge.textContent = `Weight ${v.weight}`;
+      badges.appendChild(weightBadge);
+
+      header.appendChild(badges);
+      card.appendChild(header);
+
+      // Row 2: catalog counts
+      const catalogs = document.createElement("div");
+      catalogs.className = "mt-1 flex gap-3 text-xs text-gray-500 dark:text-gray-400";
+      [
+        { label: "tools",     count: (v.associatedTools     || []).length, color: "text-green-600 dark:text-green-400" },
+        { label: "resources", count: (v.associatedResources || []).length, color: "text-blue-600 dark:text-blue-400"  },
+        { label: "prompts",   count: (v.associatedPrompts   || []).length, color: "text-purple-600 dark:text-purple-400" },
+      ].forEach(({ label, count, color }) => {
+        const s = document.createElement("span");
+        s.className = color;
+        s.textContent = `${count} ${label}`;
+        catalogs.appendChild(s);
+      });
+      card.appendChild(catalogs);
+
+      // Row 3: metrics (if any recorded)
+      const mKey = v.id;
+      const m = metricsMap[mKey];
+      if (m && m.totalExecutions > 0) {
+        const mRow = document.createElement("div");
+        mRow.className = "mt-2 grid grid-cols-3 gap-2 text-xs";
+        [
+          { label: "Requests",  value: m.totalExecutions },
+          { label: "Success %", value: m.totalExecutions > 0
+              ? ((m.successfulExecutions / m.totalExecutions) * 100).toFixed(1) + "%"
+              : "—" },
+          { label: "Avg resp",  value: m.avgResponseTime != null
+              ? (m.avgResponseTime * 1000).toFixed(0) + " ms"
+              : "—" },
+        ].forEach(({ label, value }) => {
+          const cell = document.createElement("div");
+          cell.className = "bg-white dark:bg-gray-900 rounded p-1 text-center border border-gray-200 dark:border-gray-700";
+          const lbl = document.createElement("div");
+          lbl.className = "text-gray-500 dark:text-gray-400 leading-tight";
+          lbl.textContent = label;
+          const val = document.createElement("div");
+          val.className = "font-semibold text-gray-800 dark:text-gray-200";
+          val.textContent = String(value);
+          cell.appendChild(lbl);
+          cell.appendChild(val);
+          mRow.appendChild(cell);
+        });
+        card.appendChild(mRow);
+      } else if (v.enabled) {
+        const noMetrics = document.createElement("p");
+        noMetrics.className = "mt-1 text-xs text-gray-400 dark:text-gray-500";
+        noMetrics.textContent = "No requests routed to this variant yet.";
+        card.appendChild(noMetrics);
+      }
+
+      grid.appendChild(card);
+    });
+    abDiv.appendChild(grid);
+
+  } catch (err) {
+    abDiv.innerHTML = "";
+    const errTitle = document.createElement("strong");
+    errTitle.textContent = "A/B Testing Variants:";
+    errTitle.className = "block text-gray-900 dark:text-gray-100 mb-2";
+    abDiv.appendChild(errTitle);
+    const errP = document.createElement("p");
+    errP.className = "text-xs text-gray-400 dark:text-gray-500";
+    errP.textContent = "Could not load variant data.";
+    abDiv.appendChild(errP);
+    console.warn("A/B section load error:", err);
+  }
+}
+
+/**
+ * Open a focused modal to browse and manage A/B variants for a server.
+ * Fetches variants and variant-metrics, renders an overview table, and
+ * provides copy-ID buttons so operators can manage variants via the REST API.
+ *
+ * @param {string} serverId
+ * @param {string} serverName
+ */
+export const viewServerABVariants = async function (serverId, serverName) {
+  try {
+    const [variantsResp, metricsResp] = await Promise.all([
+      fetchWithTimeout(`${window.ROOT_PATH}/servers/${serverId}/variants`),
+      fetchWithTimeout(`${window.ROOT_PATH}/servers/${serverId}/variant-metrics`),
+    ]);
+
+    const variants = variantsResp.ok ? await variantsResp.json() : [];
+    const metrics  = metricsResp.ok  ? await metricsResp.json()  : [];
+
+    const metricsMap = {};
+    metrics.forEach((m) => { metricsMap[m.variant_id ?? "__baseline__"] = m; });
+
+    // Re-use the server-details div inside the server-modal
+    const serverDetailsDiv = safeGetElement("server-details");
+    if (!serverDetailsDiv) return;
+
+    const container = document.createElement("div");
+    container.className = "space-y-4 dark:bg-gray-900 dark:text-gray-100";
+
+    // Header
+    const hdr = document.createElement("div");
+    hdr.className = "flex items-center justify-between pb-4 border-b border-gray-200 dark:border-gray-600";
+    const hdrTitle = document.createElement("h2");
+    hdrTitle.className = "text-xl font-bold text-gray-900 dark:text-gray-100";
+    hdrTitle.textContent = `A/B Variants — ${serverName}`;
+    hdr.appendChild(hdrTitle);
+
+    const apiHint = document.createElement("span");
+    apiHint.className = "text-xs text-gray-400 dark:text-gray-500";
+    apiHint.textContent = `POST /servers/${serverId}/variants to add`;
+    hdr.appendChild(apiHint);
+    container.appendChild(hdr);
+
+    if (variants.length === 0) {
+      const intro = document.createElement("div");
+      intro.className = "rounded-lg border border-dashed border-indigo-300 dark:border-indigo-700 p-6 text-center";
+      const introIcon = document.createElement("div");
+      introIcon.className = "text-3xl mb-2";
+      introIcon.textContent = "⚗️";
+      const introTitle = document.createElement("p");
+      introTitle.className = "font-semibold text-gray-700 dark:text-gray-200 mb-1";
+      introTitle.textContent = "No variants configured";
+      const introDesc = document.createElement("p");
+      introDesc.className = "text-sm text-gray-500 dark:text-gray-400";
+      introDesc.textContent = "Create variants via the REST API to start A/B testing catalog exposure.";
+      const introCode = document.createElement("code");
+      introCode.className = "block mt-3 text-xs bg-gray-100 dark:bg-gray-800 rounded px-3 py-2 text-left text-gray-700 dark:text-gray-300 break-all";
+      introCode.textContent = `POST ${window.location.origin}${window.ROOT_PATH}/servers/${serverId}/variants\n{ "name": "control", "weight": 50 }`;
+      intro.appendChild(introIcon);
+      intro.appendChild(introTitle);
+      intro.appendChild(introDesc);
+      intro.appendChild(introCode);
+      container.appendChild(intro);
+    } else {
+      // Weight distribution bar
+      const enabledVariants = variants.filter((v) => v.enabled);
+      const totalWeight = enabledVariants.reduce((s, v) => s + v.weight, 0);
+
+      if (enabledVariants.length > 0) {
+        const barLabel = document.createElement("p");
+        barLabel.className = "text-xs font-medium text-gray-600 dark:text-gray-400 mb-1";
+        barLabel.textContent = "Routing weight distribution (enabled variants)";
+        container.appendChild(barLabel);
+
+        const barWrap = document.createElement("div");
+        barWrap.className = "flex rounded overflow-hidden h-4 w-full mb-4 border border-gray-200 dark:border-gray-700";
+        const palette = ["bg-indigo-500","bg-pink-500","bg-amber-500","bg-teal-500","bg-rose-500","bg-cyan-500"];
+        enabledVariants.forEach((v, i) => {
+          const seg = document.createElement("div");
+          const pct = totalWeight > 0 ? ((v.weight / totalWeight) * 100).toFixed(1) : 0;
+          seg.className = `${palette[i % palette.length]} flex items-center justify-center text-white text-xs font-bold`;
+          seg.style.width = `${pct}%`;
+          seg.title = `${v.name}: ${pct}% (weight ${v.weight})`;
+          if (parseFloat(pct) > 8) seg.textContent = `${Math.round(pct)}%`;
+          barWrap.appendChild(seg);
+        });
+        container.appendChild(barWrap);
+      }
+
+      // Variant table
+      const tbl = document.createElement("table");
+      tbl.className = "min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm";
+
+      const thead = document.createElement("thead");
+      thead.className = "bg-gray-50 dark:bg-gray-800";
+      const hRow = document.createElement("tr");
+      ["Name", "Status", "Weight", "Tools", "Resources", "Prompts", "Requests", "Success %", "Avg (ms)"].forEach((h) => {
+        const th = document.createElement("th");
+        th.className = "px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider";
+        th.textContent = h;
+        hRow.appendChild(th);
+      });
+      thead.appendChild(hRow);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      tbody.className = "divide-y divide-gray-100 dark:divide-gray-800";
+      variants.forEach((v) => {
+        const m = metricsMap[v.id];
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-gray-50 dark:hover:bg-gray-800";
+
+        const cells = [
+          // Name + copy ID
+          (() => {
+            const td = document.createElement("td");
+            td.className = "px-3 py-2 font-medium text-gray-900 dark:text-gray-100";
+            td.appendChild(document.createTextNode(v.name));
+            td.appendChild(makeCopyIdButton(v.id));
+            return td;
+          })(),
+          // Status
+          (() => {
+            const td = document.createElement("td");
+            td.className = "px-3 py-2";
+            const badge = document.createElement("span");
+            badge.className = v.enabled
+              ? "px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+              : "px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-400";
+            badge.textContent = v.enabled ? "Enabled" : "Disabled";
+            td.appendChild(badge);
+            return td;
+          })(),
+          // Weight
+          _plainCell(`${v.weight}`),
+          // Catalog counts
+          _plainCell(String((v.associatedTools     || []).length)),
+          _plainCell(String((v.associatedResources || []).length)),
+          _plainCell(String((v.associatedPrompts   || []).length)),
+          // Metrics
+          _plainCell(m ? String(m.totalExecutions) : "—"),
+          _plainCell(m && m.totalExecutions > 0
+            ? ((m.successfulExecutions / m.totalExecutions) * 100).toFixed(1) + "%"
+            : "—"),
+          _plainCell(m && m.avgResponseTime != null
+            ? (m.avgResponseTime * 1000).toFixed(0)
+            : "—"),
+        ];
+
+        cells.forEach((td) => tr.appendChild(td));
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+
+      const tblWrap = document.createElement("div");
+      tblWrap.className = "overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700";
+      tblWrap.appendChild(tbl);
+      container.appendChild(tblWrap);
+
+      // Baseline metrics row (unattributed traffic)
+      const baseline = metricsMap["__baseline__"];
+      if (baseline && baseline.totalExecutions > 0) {
+        const baseDiv = document.createElement("div");
+        baseDiv.className = "mt-4 rounded-lg bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-3 text-sm";
+        const baseLbl = document.createElement("p");
+        baseLbl.className = "font-medium text-gray-700 dark:text-gray-300 mb-1";
+        baseLbl.textContent = `Baseline (pre-experiment) traffic: ${baseline.totalExecutions} requests`;
+        const baseDesc = document.createElement("p");
+        baseDesc.className = "text-xs text-gray-500 dark:text-gray-400";
+        baseDesc.textContent = "These requests were served before any variant was configured on this server.";
+        baseDiv.appendChild(baseLbl);
+        baseDiv.appendChild(baseDesc);
+        container.appendChild(baseDiv);
+      }
+    }
+
+    serverDetailsDiv.innerHTML = "";
+    serverDetailsDiv.appendChild(container);
+    openModal("server-modal");
+  } catch (err) {
+    console.error("Error loading A/B variants:", err);
+    showErrorMessage(handleFetchError(err, "load A/B variants"));
+  }
+};
+
+/** @private tiny helper: plain text table cell */
+function _plainCell(text) {
+  const td = document.createElement("td");
+  td.className = "px-3 py-2 text-gray-700 dark:text-gray-300";
+  td.textContent = text;
+  return td;
+}
 
 /**
  * SECURE: Edit Server function

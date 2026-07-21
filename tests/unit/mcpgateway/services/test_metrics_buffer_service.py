@@ -231,7 +231,7 @@ class TestImmediateWritesWhenDisabled:
         with patch.object(service, "_write_server_metric_with_duration_immediately") as mock_write:
             service.record_server_metric_with_duration("server-1", 0.25, True, None)
 
-        mock_write.assert_called_once_with("server-1", 0.25, True, None)
+        mock_write.assert_called_once_with("server-1", 0.25, True, None, variant_id=None)
 
     def test_a2a_metric_immediate_write_called(self):
         """record_a2a_agent_metric should call immediate write when disabled."""
@@ -700,7 +700,7 @@ def test_flush_to_db_writes_all_metric_types(monkeypatch):
     tool_metric = SimpleNamespace(tool_id="t1", timestamp=time.time(), response_time=0.1, is_success=True, error_message=None)
     resource_metric = SimpleNamespace(resource_id="r1", timestamp=time.time(), response_time=0.2, is_success=False, error_message="err")
     prompt_metric = SimpleNamespace(prompt_id="p1", timestamp=time.time(), response_time=0.3, is_success=True, error_message=None)
-    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None)
+    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None, variant_id=None)
     a2a_metric = SimpleNamespace(a2a_agent_id="a1", timestamp=time.time(), response_time=0.5, is_success=True, interaction_type="invoke", error_message=None)
 
     service._flush_to_db([tool_metric], [resource_metric], [prompt_metric], [server_metric], [a2a_metric])
@@ -1156,7 +1156,7 @@ def test_flush_to_db_server_metrics_exception_is_logged(monkeypatch):
 
     monkeypatch.setattr("mcpgateway.services.metrics_buffer_service.fresh_db_session", DummySession)
 
-    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None)
+    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None, variant_id=None)
 
     service._flush_to_db([], [], [], [server_metric], [])
 
@@ -1211,7 +1211,7 @@ def test_flush_to_db_isolates_failed_metric_type(monkeypatch):
     tool_metric = SimpleNamespace(tool_id="t1", timestamp=time.time(), response_time=0.1, is_success=True, error_message=None)
     resource_metric = SimpleNamespace(resource_id="r1", timestamp=time.time(), response_time=0.2, is_success=False, error_message="err")
     prompt_metric = SimpleNamespace(prompt_id="p1", timestamp=time.time(), response_time=0.3, is_success=True, error_message=None)
-    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None)
+    server_metric = SimpleNamespace(server_id="s1", timestamp=time.time(), response_time=0.4, is_success=True, error_message=None, variant_id=None)
     a2a_metric = SimpleNamespace(a2a_agent_id="a1", timestamp=time.time(), response_time=0.5, is_success=True, interaction_type="invoke", error_message=None)
 
     # Tool flush will raise; the call must still succeed and flush the other four types.
